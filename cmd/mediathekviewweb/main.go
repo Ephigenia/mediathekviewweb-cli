@@ -1,0 +1,224 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"strings"
+	"time"
+)
+
+const apiURL = "https://mediathekviewweb.de/api/query"
+const maxAPIResponseSize = 10 << 20
+
+type searchQuery struct {
+	Fields []string `json:"fields"`
+	Query  string   `json:"query"`
+}
+
+type searchRequest struct {
+	Queries   []searchQuery `json:"queries"`
+	SortBy    string        `json:"sortBy"`
+	SortOrder string        `json:"sortOrder"`
+	Future    bool          `json:"future"`
+	Offset    int           `json:"offset"`
+	Size      int           `json:"size"`
+}
+
+type video struct {
+	URL string `json:"url_video"`
+	Low string `json:"url_video_low"`
+	HD  string `json:"url_video_hd"`
+}
+
+type searchResponse struct {
+	Result *struct {
+		Results []video `json:"results"`
+	} `json:"result"`
+	Err json.RawMessage `json:"err"`
+}
+
+func main() {
+	client := &http.Client{Timeout: 30 * time.Second}
+	if err := run(os.Args[1:], os.Stdout, os.Stderr, client, apiURL); err != nil {
+		fmt.Fprintln(os.Stderr, "mediathekviewweb:", err)
+		os.Exit(1)
+	}
+}
+
+func run(args []string, out, errOut io.Writer, client *http.Client, endpoint string) error {
+	var usage bytes.Buffer
+	flags := flag.NewFlagSet("mediathekviewweb", flag.ContinueOnError)
+	flags.SetOutput(&usage)
+	query := flags.String("query", "", "search text matched against -fields")
+	channel := flags.String("channel", "", "filter results by channel")
+	topic := flags.String("topic", "", "filter results by topic")
+	fields := flags.String("fields", "topic,title", "comma-separated fields to search")
+	sortBy := flags.String("sort-by", "timestamp", "field to sort by")
+	sortOrder := flags.String("sort-order", "desc", "sort order: asc or desc")
+	future := flags.Bool("future", true, "include future broadcasts")
+	offset := flags.Int("offset", 0, "number of results to skip")
+	size := flags.Int("size", 50, "number of results to request (1-1000)")
+	quality := flags.String("quality", "best", "video URL quality: best, normal, low, hd, or all")
+	flags.Usage = func() {
+		fmt.Fprintln(&usage, "Usage: mediathekviewweb [-query <text>] [-topic <topic>] [-channel <channel>] [options]")
+		flags.PrintDefaults()
+		fmt.Fprintln(&usage, `
+Examples:
+  mediathekviewweb -query "der superwurm"
+  mediathekviewweb -channel ard -topic tatort
+  mediathekviewweb -query zacki -offset 100 -size 50
+  mediathekviewweb -query zacki -quality all -future=false > urls.txt`)
+	}
+	if err := flags.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			if _, err := io.Copy(errOut, &usage); err != nil {
+				return fmt.Errorf("writing help: %w", err)
+			}
+			return nil
+		}
+		return err
+	}
+	if flags.NArg() != 0 {
+		return fmt.Errorf("unexpected argument %q", flags.Arg(0))
+	}
+	if strings.TrimSpace(*query) == "" && strings.TrimSpace(*topic) == "" && strings.TrimSpace(*channel) == "" {
+		return errors.New("at least one of -query, -topic, or -channel is required")
+	}
+	if *offset < 0 {
+		return errors.New("-offset must be non-negative")
+	}
+	if *size < 1 || *size > 1000 {
+		return errors.New("-size must be between 1 and 1000")
+	}
+	if strings.TrimSpace(*sortBy) == "" {
+		return errors.New("-sort-by must not be empty")
+	}
+	if *sortOrder != "asc" && *sortOrder != "desc" {
+		return errors.New("-sort-order must be asc or desc")
+	}
+	switch *quality {
+	case "best", "normal", "low", "hd", "all":
+	default:
+		return errors.New("-quality must be best, normal, low, hd, or all")
+	}
+
+	searchFields := strings.Split(*fields, ",")
+	for i, field := range searchFields {
+		searchFields[i] = strings.TrimSpace(field)
+		if searchFields[i] == "" {
+			return errors.New("-fields must contain non-empty field names")
+		}
+	}
+
+	queries := []searchQuery{}
+	if strings.TrimSpace(*channel) != "" {
+		queries = append(queries, searchQuery{Fields: []string{"channel"}, Query: *channel})
+	}
+	if strings.TrimSpace(*topic) != "" {
+		queries = append(queries, searchQuery{Fields: []string{"topic"}, Query: *topic})
+	}
+	if strings.TrimSpace(*query) != "" {
+		queries = append(queries, searchQuery{Fields: searchFields, Query: *query})
+	}
+
+	request := searchRequest{
+		Queries:   queries,
+		SortBy:    *sortBy,
+		SortOrder: *sortOrder,
+		Future:    *future,
+		Offset:    *offset,
+		Size:      *size,
+	}
+	videos, err := search(client, endpoint, request)
+	if err != nil {
+		return err
+	}
+
+	for _, video := range videos {
+		var urls []string
+		switch *quality {
+		case "best":
+			switch {
+			case video.HD != "":
+				urls = []string{video.HD}
+			case video.URL != "":
+				urls = []string{video.URL}
+			case video.Low != "":
+				urls = []string{video.Low}
+			}
+		case "normal":
+			urls = []string{video.URL}
+		case "low":
+			urls = []string{video.Low}
+		case "hd":
+			urls = []string{video.HD}
+		case "all":
+			urls = []string{video.URL, video.Low, video.HD}
+		}
+		for _, url := range urls {
+			if url == "" {
+				continue
+			}
+			if _, err := fmt.Fprintln(out, url); err != nil {
+				return fmt.Errorf("writing video URL: %w", err)
+			}
+		}
+	}
+	return nil
+}
+
+func search(client *http.Client, endpoint string, payload searchRequest) ([]video, error) {
+	body, err := json.Marshal(payload)
+	if err != nil {
+		return nil, fmt.Errorf("encoding search request: %w", err)
+	}
+	req, err := http.NewRequest(http.MethodPost, endpoint, bytes.NewReader(body))
+	if err != nil {
+		return nil, fmt.Errorf("creating search request: %w", err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json")
+
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("sending search request: %w", err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		detail, err := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		if err != nil {
+			return nil, fmt.Errorf("API returned %s; reading response: %w", resp.Status, err)
+		}
+		if message := strings.TrimSpace(string(detail)); message != "" {
+			return nil, fmt.Errorf("API returned %s: %s", resp.Status, message)
+		}
+		return nil, fmt.Errorf("API returned %s", resp.Status)
+	}
+
+	responseBody, err := io.ReadAll(io.LimitReader(resp.Body, maxAPIResponseSize+1))
+	if err != nil {
+		return nil, fmt.Errorf("reading API response: %w", err)
+	}
+	if len(responseBody) > maxAPIResponseSize {
+		return nil, fmt.Errorf("API response exceeds %d-byte limit", maxAPIResponseSize)
+	}
+
+	var result searchResponse
+	if err := json.Unmarshal(responseBody, &result); err != nil {
+		return nil, fmt.Errorf("decoding API response: %w", err)
+	}
+	if len(result.Err) != 0 && string(bytes.TrimSpace(result.Err)) != "null" {
+		return nil, fmt.Errorf("API error: %s", result.Err)
+	}
+	if result.Result == nil || result.Result.Results == nil {
+		return nil, errors.New("API response is missing results")
+	}
+	return result.Result.Results, nil
+}
