@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -140,6 +141,67 @@ func TestRunQualitiesAndSearchOptions(t *testing.T) {
 				t.Errorf("output = %q, want %q", got, tt.want)
 			}
 		})
+	}
+}
+
+func TestRunJSONOutput(t *testing.T) {
+	tests := []struct {
+		name    string
+		body    string
+		wantErr string
+	}{
+		{
+			name: "complete response",
+			body: `{"result":{"results":[{"title":"Example","url_video":"normal","url_video_hd":"hd","extra":{"value":42}}],"totalResults":1},"err":null,"other":"metadata"}`,
+		},
+		{name: "empty results", body: `{"result":{"results":[],"totalResults":0},"err":null}`},
+		{name: "API error", body: `{"result":null,"err":["bad query"]}`, wantErr: "bad query"},
+		{name: "invalid JSON", body: `{`, wantErr: "decoding API response"},
+		{name: "missing results", body: `{"result":{},"err":null}`, wantErr: "missing results"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				fmt.Fprint(w, tt.body)
+			}))
+			defer server.Close()
+
+			var out, errOut bytes.Buffer
+			err := run([]string{"-query", "example", "--json", "-quality", "low"}, &out, &errOut, server.Client(), server.URL)
+			if tt.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+					t.Errorf("error = %v, want an error containing %q", err, tt.wantErr)
+				}
+				if out.Len() != 0 {
+					t.Errorf("unexpected output: %q", out.String())
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got, want := out.String(), tt.body+"\n"; got != want {
+				t.Errorf("output = %q, want %q", got, want)
+			}
+		})
+	}
+}
+
+type errorWriter struct{}
+
+func (errorWriter) Write([]byte) (int, error) {
+	return 0, io.ErrClosedPipe
+}
+
+func TestRunJSONOutputWriteError(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, `{"result":{"results":[]},"err":null}`)
+	}))
+	defer server.Close()
+
+	err := run([]string{"-query", "example", "--json"}, errorWriter{}, io.Discard, server.Client(), server.URL)
+	if err == nil || !strings.Contains(err.Error(), "writing JSON response") {
+		t.Errorf("error = %v, want JSON output write error", err)
 	}
 }
 

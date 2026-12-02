@@ -44,6 +44,13 @@ https://nrodlzdf-a.akamaihd.net/dach/tivi/20/09/200916_1835_verfolgungsjagd_zaz/
 http://tvdlzdf-a.akamaihd.net/dach/tivi/20/09/200916_1835_verfolgungsjagd_zaz/3/200916_1835_verfolgungsjagd_zaz_3360k_p36v15.mp4
 ```
 
+Use `--json` to print the complete API response, including result metadata and
+all video URLs, instead of a list of URLs. `-quality` does not affect JSON output:
+
+```sh
+go run ./cmd/mediathekviewweb -query zacki -size 1 --json
+```
+
 Redirect output to save URLs to a file; for example, request 50 results after
 the first 100:
 

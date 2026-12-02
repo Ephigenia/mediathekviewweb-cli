@@ -41,6 +41,7 @@ type searchResponse struct {
 		Results []video `json:"results"`
 	} `json:"result"`
 	Err json.RawMessage `json:"err"`
+	raw json.RawMessage
 }
 
 func main() {
@@ -65,6 +66,7 @@ func run(args []string, out, errOut io.Writer, client *http.Client, endpoint str
 	offset := flags.Int("offset", 0, "number of results to skip")
 	size := flags.Int("size", 50, "number of results to request (1-1000)")
 	quality := flags.String("quality", "best", "video URL quality: best, normal, low, hd, or all")
+	jsonOutput := flags.Bool("json", false, "print the complete API response as JSON (ignores -quality)")
 	flags.Usage = func() {
 		fmt.Fprintln(&usage, "Usage: mediathekviewweb [-query <text>] [-topic <topic>] [-channel <channel>] [options]")
 		flags.PrintDefaults()
@@ -135,12 +137,19 @@ Examples:
 		Offset:    *offset,
 		Size:      *size,
 	}
-	videos, err := search(client, endpoint, request)
+	response, err := search(client, endpoint, request)
 	if err != nil {
 		return err
 	}
 
-	for _, video := range videos {
+	if *jsonOutput {
+		if _, err := fmt.Fprintln(out, string(response.raw)); err != nil {
+			return fmt.Errorf("writing JSON response: %w", err)
+		}
+		return nil
+	}
+
+	for _, video := range response.Result.Results {
 		var urls []string
 		switch *quality {
 		case "best":
@@ -173,7 +182,7 @@ Examples:
 	return nil
 }
 
-func search(client *http.Client, endpoint string, payload searchRequest) ([]video, error) {
+func search(client *http.Client, endpoint string, payload searchRequest) (*searchResponse, error) {
 	body, err := json.Marshal(payload)
 	if err != nil {
 		return nil, fmt.Errorf("encoding search request: %w", err)
@@ -220,5 +229,6 @@ func search(client *http.Client, endpoint string, payload searchRequest) ([]vide
 	if result.Result == nil || result.Result.Results == nil {
 		return nil, errors.New("API response is missing results")
 	}
-	return result.Result.Results, nil
+	result.raw = responseBody
+	return &result, nil
 }
