@@ -72,7 +72,7 @@ func TestRunChannelFilter(t *testing.T) {
 		},
 		{
 			name: "custom search fields",
-			args: []string{"-query", "grisuu", "-channel", "kika", "-fields", "title"},
+			args: []string{"-query", "grisuu", "-channel", "kika", "-search-fields", "title"},
 			want: `{"queries":[{"fields":["channel"],"query":"kika"},{"fields":["title"],"query":"grisuu"}],"sortBy":"timestamp","sortOrder":"desc","future":true,"offset":0,"size":50}`,
 		},
 		{
@@ -87,7 +87,7 @@ func TestRunChannelFilter(t *testing.T) {
 		},
 		{
 			name: "topic with query",
-			args: []string{"-topic", "tatort", "-query", "münster", "-fields", "title"},
+			args: []string{"-topic", "tatort", "-query", "münster", "-search-fields", "title"},
 			want: `{"queries":[{"fields":["topic"],"query":"tatort"},{"fields":["title"],"query":"münster"}],"sortBy":"timestamp","sortOrder":"desc","future":true,"offset":0,"size":50}`,
 		},
 	}
@@ -133,7 +133,7 @@ func TestRunQualitiesAndSearchOptions(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.quality, func(t *testing.T) {
 			var out, errOut bytes.Buffer
-			args := []string{"-query", "example", "-fields", "channel, title", "-sort-by", "title", "-sort-order", "asc", "-future=false", "-quality", tt.quality}
+			args := []string{"-query", "example", "-search-fields", "channel, title", "-sort-by", "title", "-sort-order", "asc", "-future=false", "-quality", tt.quality}
 			if err := run(args, &out, &errOut, server.Client(), server.URL); err != nil {
 				t.Fatal(err)
 			}
@@ -141,6 +141,45 @@ func TestRunQualitiesAndSearchOptions(t *testing.T) {
 				t.Errorf("output = %q, want %q", got, tt.want)
 			}
 		})
+	}
+}
+
+func TestRunOutputFields(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assertRequest(t, r, `{"queries":[{"fields":["channel"],"query":"kika"},{"fields":["topic","title"],"query":"Shaun das Schaf"}],"sortBy":"timestamp","sortOrder":"desc","future":true,"offset":0,"size":50}`)
+		fmt.Fprint(w, `{"result":{"results":[
+			{"title":"Shaun\t1","channel":"KiKA","description":"First\nSecond","timestamp":0,"url_video":"normal","url_video_low":"low","url_video_hd":"hd"},
+			{"title":"No URL","timestamp":null}
+		]},"err":null}`)
+	}))
+	defer server.Close()
+
+	tests := []struct {
+		name string
+		args []string
+		want string
+	}{
+		{"API fields", []string{"-fields", "title, url_video_hd,date"}, "\"Shaun\t1\"\thd\t1970-01-01\nNo URL\t\t\n"},
+		{"selected URL and all qualities", []string{"-fields", "channel,url,title", "-quality", "all"}, "KiKA\tnormal\t\"Shaun\t1\"\nKiKA\tlow\t\"Shaun\t1\"\nKiKA\thd\t\"Shaun\t1\"\n"},
+		{"metadata regardless of quality", []string{"-fields", "title,description,timestamp", "-quality", "hd"}, "\"Shaun\t1\"\t\"First\nSecond\"\t0\nNo URL\t\t\n"},
+		{"reordered", []string{"-fields", "url,title"}, "hd\t\"Shaun\t1\"\n"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var out, errOut bytes.Buffer
+			args := append([]string{"-query", "Shaun das Schaf", "-channel", "kika"}, tt.args...)
+			if err := run(args, &out, &errOut, server.Client(), server.URL); err != nil {
+				t.Fatal(err)
+			}
+			if got := out.String(); got != tt.want {
+				t.Errorf("output = %q, want %q", got, tt.want)
+			}
+		})
+	}
+
+	err := run([]string{"-query", "Shaun das Schaf", "-channel", "kika", "-fields", "title"}, errorWriter{}, io.Discard, server.Client(), server.URL)
+	if err == nil || !strings.Contains(err.Error(), "writing result") {
+		t.Errorf("error = %v, want output write error", err)
 	}
 }
 
@@ -167,7 +206,7 @@ func TestRunJSONOutput(t *testing.T) {
 			defer server.Close()
 
 			var out, errOut bytes.Buffer
-			err := run([]string{"-query", "example", "--json", "-quality", "low"}, &out, &errOut, server.Client(), server.URL)
+			err := run([]string{"-query", "example", "--json", "-quality", "low", "-fields", "title,url_video_hd"}, &out, &errOut, server.Client(), server.URL)
 			if tt.wantErr != "" {
 				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
 					t.Errorf("error = %v, want an error containing %q", err, tt.wantErr)
@@ -219,6 +258,8 @@ func TestRunReportsInvalidOptions(t *testing.T) {
 		{[]string{"-query", "x", "-sort-order", "sideways"}, "-sort-order"},
 		{[]string{"-query", "x", "-quality", "4k"}, "-quality must be best, normal, low, hd, or all"},
 		{[]string{"-query", "x", "-fields", "title, "}, "-fields"},
+		{[]string{"-query", "x", "-fields", "unknown"}, "-fields"},
+		{[]string{"-query", "x", "-search-fields", "title, "}, "-search-fields"},
 		{[]string{"-query", "x", "extra"}, "unexpected argument"},
 	}
 	for _, tt := range tests {

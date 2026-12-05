@@ -16,7 +16,7 @@ http://tvdlzdf-a.akamaihd.net/dach/tivi/20/09/200915_1835_keine_angst_zaz/3/2009
 
 Search results change over time. By default, the search matches the `topic` and
 `title` fields, sorts by `timestamp` in descending order, and includes future
-broadcasts. Use `-fields`, `-sort-by`, `-sort-order`, and `-future=false` to
+broadcasts. Use `-search-fields`, `-sort-by`, `-sort-order`, and `-future=false` to
 change these. Pagination is controlled by `-offset` and `-size` (1-1000 results
 per request).
 
@@ -29,7 +29,8 @@ https://ctv-videos.daserste.de/int/2026/04/19/DEGSM465724/DEGSM465724_15812_send
 ```
 
 Each filter adds a separate API query on the `channel` or `topic` field;
-`-fields` still controls the fields matched by `-query`. Omitted or empty
+`-search-fields` controls the fields matched by `-query` (previously `-fields`).
+Omitted or empty
 filters are ignored.
 
 Use `-quality` to choose which video URLs to print. The default, `best`, selects
@@ -44,8 +45,29 @@ https://nrodlzdf-a.akamaihd.net/dach/tivi/20/09/200916_1835_verfolgungsjagd_zaz/
 http://tvdlzdf-a.akamaihd.net/dach/tivi/20/09/200916_1835_verfolgungsjagd_zaz/3/200916_1835_verfolgungsjagd_zaz_3360k_p36v15.mp4
 ```
 
+Use `-fields` to select the output fields in the desired order:
+
+```sh
+go run ./cmd/mediathekviewweb -query "Shaun das Schaf" -channel kika -fields title,url_video_hd
+```
+
+Available fields are `url`, `title`, `topic`, `channel`, `date`, `timestamp`,
+`description`, `duration`, `size`, `url_video`, `url_video_low`, `url_video_hd`,
+`url_website`, `url_subtitle`, `filmlisteTimestamp`, and `id`. `date` is the
+broadcast date in UTC (`YYYY-MM-DD`), derived from `timestamp`; timestamps
+are Unix seconds, `duration` is in seconds, and `size` is in bytes. Missing
+values are empty. Fields are tab-separated without a header and quoted when
+needed (including for tabs and newlines).
+
+The `url` field uses `-quality`; when selected, results without a matching URL
+are skipped, and `-quality all` prints one row per available URL. Without `url`,
+each result is printed once regardless of quality, and the explicit URL fields
+contain their respective API values. The default `-fields url` retains the plain
+one-URL-per-line format.
+
 Use `--json` to print the complete API response, including result metadata and
-all video URLs, instead of a list of URLs. `-quality` does not affect JSON output:
+all video URLs, instead of selected fields. `-fields` and `-quality` do not
+affect JSON output:
 
 ```sh
 go run ./cmd/mediathekviewweb -query zacki -size 1 --json
@@ -57,6 +79,24 @@ the first 100:
 ```sh
 go run ./cmd/mediathekviewweb -query zacki -offset 100 -size 50 > urls.txt
 ```
+
+To download files using titles as filenames, provide a file with one HTTP(S)
+URL followed by whitespace and a title per line:
+
+```text
+https://example.com/video.mp4 Summen der Bienen
+https://example.com/other.mp4 Abspecken mit Shaun
+```
+
+```sh
+make download-named FILE=urls.txt
+```
+
+The URL's path supplies the file extension (query parameters are ignored).
+Downloads run in parallel in the current directory. Existing files are not
+overwritten; invalid lines, duplicate filenames, missing extensions, and failed
+downloads are reported as errors. Titles cannot contain path separators or
+characters invalid in Windows filenames.
 
 Run `go run ./cmd/mediathekviewweb -h` for all options, or build a standalone
 executable:

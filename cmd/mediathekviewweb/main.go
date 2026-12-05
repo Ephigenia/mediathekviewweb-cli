@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"encoding/csv"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -9,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -31,9 +33,20 @@ type searchRequest struct {
 }
 
 type video struct {
-	URL string `json:"url_video"`
-	Low string `json:"url_video_low"`
-	HD  string `json:"url_video_hd"`
+	Channel            string `json:"channel"`
+	Topic              string `json:"topic"`
+	Title              string `json:"title"`
+	Description        string `json:"description"`
+	Timestamp          *int64 `json:"timestamp"`
+	Duration           *int64 `json:"duration"`
+	Size               *int64 `json:"size"`
+	Website            string `json:"url_website"`
+	Subtitle           string `json:"url_subtitle"`
+	URL                string `json:"url_video"`
+	Low                string `json:"url_video_low"`
+	HD                 string `json:"url_video_hd"`
+	FilmlisteTimestamp *int64 `json:"filmlisteTimestamp"`
+	ID                 string `json:"id"`
 }
 
 type searchResponse struct {
@@ -56,17 +69,18 @@ func run(args []string, out, errOut io.Writer, client *http.Client, endpoint str
 	var usage bytes.Buffer
 	flags := flag.NewFlagSet("mediathekviewweb", flag.ContinueOnError)
 	flags.SetOutput(&usage)
-	query := flags.String("query", "", "search text matched against -fields")
+	query := flags.String("query", "", "search text matched against -search-fields")
 	channel := flags.String("channel", "", "filter results by channel")
 	topic := flags.String("topic", "", "filter results by topic")
-	fields := flags.String("fields", "topic,title", "comma-separated fields to search")
+	searchFieldsFlag := flags.String("search-fields", "topic,title", "comma-separated fields to search")
+	fields := flags.String("fields", "url", "comma-separated output fields (ignored with -json)")
 	sortBy := flags.String("sort-by", "timestamp", "field to sort by")
 	sortOrder := flags.String("sort-order", "desc", "sort order: asc or desc")
 	future := flags.Bool("future", true, "include future broadcasts")
 	offset := flags.Int("offset", 0, "number of results to skip")
 	size := flags.Int("size", 50, "number of results to request (1-1000)")
 	quality := flags.String("quality", "best", "video URL quality: best, normal, low, hd, or all")
-	jsonOutput := flags.Bool("json", false, "print the complete API response as JSON (ignores -quality)")
+	jsonOutput := flags.Bool("json", false, "print the complete API response as JSON (ignores -quality and -fields)")
 	flags.Usage = func() {
 		fmt.Fprintln(&usage, "Usage: mediathekviewweb [-query <text>] [-topic <topic>] [-channel <channel>] [options]")
 		flags.PrintDefaults()
@@ -74,6 +88,7 @@ func run(args []string, out, errOut io.Writer, client *http.Client, endpoint str
 Examples:
   mediathekviewweb -query "der superwurm"
   mediathekviewweb -channel ard -topic tatort
+  mediathekviewweb -query zacki -fields title,url_video_hd
   mediathekviewweb -query zacki -offset 100 -size 50
   mediathekviewweb -query zacki -quality all -future=false > urls.txt`)
 	}
@@ -110,11 +125,27 @@ Examples:
 		return errors.New("-quality must be best, normal, low, hd, or all")
 	}
 
-	searchFields := strings.Split(*fields, ",")
+	searchFields := strings.Split(*searchFieldsFlag, ",")
 	for i, field := range searchFields {
 		searchFields[i] = strings.TrimSpace(field)
 		if searchFields[i] == "" {
-			return errors.New("-fields must contain non-empty field names")
+			return errors.New("-search-fields must contain non-empty field names")
+		}
+	}
+	outputFields := strings.Split(*fields, ",")
+	hasURL := false
+	if !*jsonOutput {
+		for i, field := range outputFields {
+			field = strings.TrimSpace(field)
+			switch field {
+			case "url":
+				hasURL = true
+			case "title", "topic", "channel", "date", "timestamp", "description", "duration", "size",
+				"url_video", "url_video_low", "url_video_hd", "url_website", "url_subtitle", "filmlisteTimestamp", "id":
+			default:
+				return fmt.Errorf("invalid -fields value %q", field)
+			}
+			outputFields[i] = field
 		}
 	}
 
@@ -149,7 +180,15 @@ Examples:
 		return nil
 	}
 
+	writer := csv.NewWriter(out)
+	writer.Comma = '\t'
 	for _, video := range response.Result.Results {
+		if !hasURL {
+			if err := writer.Write(video.outputFields(outputFields, "")); err != nil {
+				return fmt.Errorf("writing result: %w", err)
+			}
+			continue
+		}
 		var urls []string
 		switch *quality {
 		case "best":
@@ -174,12 +213,70 @@ Examples:
 			if url == "" {
 				continue
 			}
-			if _, err := fmt.Fprintln(out, url); err != nil {
-				return fmt.Errorf("writing video URL: %w", err)
+			if len(outputFields) == 1 {
+				if _, err := fmt.Fprintln(out, url); err != nil {
+					return fmt.Errorf("writing video URL: %w", err)
+				}
+			} else if err := writer.Write(video.outputFields(outputFields, url)); err != nil {
+				return fmt.Errorf("writing result: %w", err)
 			}
 		}
 	}
+	writer.Flush()
+	if err := writer.Error(); err != nil {
+		return fmt.Errorf("writing result: %w", err)
+	}
 	return nil
+}
+
+func (v video) outputFields(fields []string, url string) []string {
+	values := make([]string, len(fields))
+	for i, field := range fields {
+		switch field {
+		case "url":
+			values[i] = url
+		case "title":
+			values[i] = v.Title
+		case "topic":
+			values[i] = v.Topic
+		case "channel":
+			values[i] = v.Channel
+		case "description":
+			values[i] = v.Description
+		case "date":
+			if v.Timestamp != nil {
+				values[i] = time.Unix(*v.Timestamp, 0).UTC().Format("2006-01-02")
+			}
+		case "timestamp":
+			values[i] = formatNumber(v.Timestamp)
+		case "duration":
+			values[i] = formatNumber(v.Duration)
+		case "size":
+			values[i] = formatNumber(v.Size)
+		case "url_video":
+			values[i] = v.URL
+		case "url_video_low":
+			values[i] = v.Low
+		case "url_video_hd":
+			values[i] = v.HD
+		case "url_website":
+			values[i] = v.Website
+		case "url_subtitle":
+			values[i] = v.Subtitle
+		case "filmlisteTimestamp":
+			values[i] = formatNumber(v.FilmlisteTimestamp)
+		case "id":
+			values[i] = v.ID
+		}
+	}
+	return values
+}
+
+func formatNumber(n *int64) string {
+	if n == nil {
+		return ""
+	}
+	return strconv.FormatInt(*n, 10)
 }
 
 func search(client *http.Client, endpoint string, payload searchRequest) (*searchResponse, error) {
