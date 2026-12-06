@@ -81,22 +81,26 @@ go run ./cmd/mediathekviewweb -query zacki -offset 100 -size 50 > urls.txt
 ```
 
 To download files using titles as filenames, provide a file with one HTTP(S)
-URL followed by whitespace and a title per line:
+URL and title per line, separated by whitespace. Either order is accepted:
 
 ```text
 https://example.com/video.mp4 Summen der Bienen
-https://example.com/other.mp4 Abspecken mit Shaun
+Abspecken mit Shaun    https://example.com/other.mp4
 ```
 
 ```sh
-make download-named FILE=urls.txt
+go run ./cmd/download-named urls.txt
 ```
+
+Tab-separated output from `-fields title,url` or `-fields url,title` is also
+accepted, including CSV-quoted titles.
 
 The URL's path supplies the file extension (query parameters are ignored).
 Downloads run in parallel in the current directory. Existing files are not
 overwritten; invalid lines, duplicate filenames, missing extensions, and failed
-downloads are reported as errors. Titles cannot contain path separators or
-characters invalid in Windows filenames.
+downloads are reported as errors. Titles cannot contain control characters,
+path separators, or `<`, `>`, `:`, `|`, `?`, or `*`; Windows also disallows
+double quotes in filenames.
 
 Run `go run ./cmd/mediathekviewweb -h` for all options, or build a standalone
 executable:

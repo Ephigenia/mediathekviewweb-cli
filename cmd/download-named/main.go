@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"encoding/csv"
 	"errors"
 	"fmt"
 	"io"
@@ -10,6 +11,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"unicode"
@@ -83,16 +85,42 @@ func parseDownloads(input io.Reader) ([]download, error) {
 		}
 		separator := strings.IndexFunc(text, unicode.IsSpace)
 		if separator < 0 {
-			return nil, fmt.Errorf("line %d: expected URL followed by a title", line)
+			return nil, fmt.Errorf("line %d: expected a URL and title", line)
 		}
 		rawURL, title := text[:separator], strings.TrimSpace(text[separator:])
-		if title == "" || title == "." || title == ".." ||
-			strings.ContainsAny(title, `/\<>:"|?*`) || strings.IndexFunc(title, unicode.IsControl) >= 0 {
-			return nil, fmt.Errorf("line %d: invalid title %q", line, title)
+		if strings.Contains(text, "\t") {
+			reader := csv.NewReader(strings.NewReader(text))
+			reader.Comma = '\t'
+			reader.FieldsPerRecord = -1
+			record, err := reader.Read()
+			if err != nil {
+				return nil, fmt.Errorf("line %d: reading tab-separated fields: %w", line, err)
+			}
+			if len(record) == 2 {
+				rawURL, title = strings.TrimSpace(record[0]), strings.TrimSpace(record[1])
+			}
 		}
 		parsed, err := url.Parse(rawURL)
 		if err != nil || parsed.Host == "" || (parsed.Scheme != "http" && parsed.Scheme != "https") {
+			candidate := title
+			if lastSeparator := strings.LastIndexFunc(candidate, unicode.IsSpace); lastSeparator >= 0 {
+				candidate = strings.TrimSpace(candidate[lastSeparator:])
+				title = strings.TrimSpace(text[:strings.LastIndexFunc(text, unicode.IsSpace)])
+			} else {
+				title = rawURL
+			}
+			if lastURL, parseErr := url.Parse(candidate); parseErr == nil && lastURL.Host != "" &&
+				(lastURL.Scheme == "http" || lastURL.Scheme == "https") {
+				rawURL, parsed, err = candidate, lastURL, nil
+			}
+		}
+		if err != nil || parsed.Host == "" || (parsed.Scheme != "http" && parsed.Scheme != "https") {
 			return nil, fmt.Errorf("line %d: invalid HTTP URL %q", line, rawURL)
+		}
+		if title == "" || title == "." || title == ".." ||
+			strings.ContainsAny(title, `/\<>:|?*`) || (runtime.GOOS == "windows" && strings.Contains(title, `"`)) ||
+			strings.IndexFunc(title, unicode.IsControl) >= 0 {
+			return nil, fmt.Errorf("line %d: invalid title %q", line, title)
 		}
 		ext := path.Ext(parsed.Path)
 		if ext == "" || ext == "." || strings.ContainsAny(ext, `/\<>:"|?*`) || strings.IndexFunc(ext, unicode.IsControl) >= 0 {
